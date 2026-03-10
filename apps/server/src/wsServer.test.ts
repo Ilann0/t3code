@@ -50,7 +50,6 @@ import type { GitCoreShape } from "./git/Services/GitCore.ts";
 import { GitCore } from "./git/Services/GitCore.ts";
 import { GitCommandError, GitManagerError } from "./git/Errors.ts";
 import { MigrationError } from "@effect/sql-sqlite-bun/SqliteMigrator";
-import { AnalyticsService } from "./telemetry/Services/AnalyticsService.ts";
 
 interface PendingMessages {
   queue: unknown[];
@@ -394,7 +393,10 @@ describe("WebSocket Server", () => {
       providerHealth?: ProviderHealthShape;
       open?: OpenShape;
       gitManager?: GitManagerShape;
-      gitCore?: Pick<GitCoreShape, "listBranches" | "initRepo" | "pullCurrentBranch">;
+      gitCore?: Pick<
+        GitCoreShape,
+        "listBranches" | "initRepo" | "pullCurrentBranch"
+      >;
       terminalManager?: TerminalManagerShape;
     } = {},
   ): Promise<Http.Server> {
@@ -435,7 +437,6 @@ describe("WebSocket Server", () => {
         ? Layer.succeed(TerminalManager, options.terminalManager)
         : Layer.empty,
     );
-
     const runtimeLayer = Layer.merge(
       Layer.merge(
         makeServerRuntimeServicesLayer().pipe(Layer.provide(infrastructureLayer)),
@@ -448,7 +449,6 @@ describe("WebSocket Server", () => {
       Layer.provideMerge(providerHealthLayer),
       Layer.provideMerge(openLayer),
       Layer.provideMerge(serverConfigLayer),
-      Layer.provideMerge(AnalyticsService.layerTest),
       Layer.provideMerge(NodeServices.layer),
     );
     const runtimeServices = await Effect.runPromise(
@@ -1108,14 +1108,13 @@ describe("WebSocket Server", () => {
     connections.push(ws);
     await waitForMessage(ws);
 
-    const workspaceRoot = makeTempDir("t3code-ws-diff-project-");
     const createdAt = new Date().toISOString();
     const createProjectResponse = await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
       type: "project.create",
       commandId: "cmd-diff-project-create",
       projectId: "project-diff",
       title: "Diff Project",
-      workspaceRoot,
+      workspaceRoot: "/tmp/ws-diff-project",
       defaultModel: "gpt-5-codex",
       createdAt,
     });
@@ -1172,6 +1171,7 @@ describe("WebSocket Server", () => {
       listSessions: () => Effect.succeed([]),
       getCapabilities: () => Effect.succeed({ sessionModelSwitch: "in-session" }),
       rollbackConversation: () => unsupported(),
+      stopAll: () => Effect.void,
       streamEvents: Stream.fromPubSub(runtimeEventPubSub),
     };
     const providerLayer = Layer.succeed(ProviderService, providerService);
@@ -1187,14 +1187,13 @@ describe("WebSocket Server", () => {
     connections.push(ws);
     await waitForMessage(ws);
 
-    const workspaceRoot = makeTempDir("t3code-ws-project-");
     const createdAt = new Date().toISOString();
     const createProjectResponse = await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
       type: "project.create",
       commandId: "cmd-ws-project-create",
       projectId: "project-1",
       title: "WS Project",
-      workspaceRoot,
+      workspaceRoot: "/tmp/ws-project",
       defaultModel: "gpt-5-codex",
       createdAt,
     });
@@ -1236,19 +1235,21 @@ describe("WebSocket Server", () => {
       return event.type === "thread.session-set";
     });
 
-    emitRuntimeEvent({
-      type: "content.delta",
-      eventId: asEventId("evt-ws-runtime-message-delta"),
-      provider: "codex",
-      threadId: asThreadId("thread-1"),
-      createdAt: new Date().toISOString(),
-      turnId: asTurnId("turn-1"),
-      itemId: asProviderItemId("item-1"),
-      payload: {
-        streamKind: "assistant_text",
-        delta: "hello from runtime",
-      },
-    } as unknown as ProviderRuntimeEvent);
+    emitRuntimeEvent(
+      {
+        type: "content.delta",
+        eventId: asEventId("evt-ws-runtime-message-delta"),
+        provider: "codex",
+        threadId: asThreadId("thread-1"),
+        createdAt: new Date().toISOString(),
+        turnId: asTurnId("turn-1"),
+        itemId: asProviderItemId("item-1"),
+        payload: {
+          streamKind: "assistant_text",
+          delta: "hello from runtime",
+        },
+      } as unknown as ProviderRuntimeEvent,
+    );
 
     const domainPush = await waitForPush(ws, ORCHESTRATION_WS_CHANNELS.domainEvent, (push) => {
       const event = push.data as { type?: string; payload?: { messageId?: string; text?: string } };
@@ -1331,7 +1332,9 @@ describe("WebSocket Server", () => {
     };
     terminalManager.emitEvent(manualEvent);
 
-    const push = await waitForPush(ws, WS_CHANNELS.terminalEvent);
+    const push = (await waitForMessage(ws)) as WsPush;
+    expect(push.type).toBe("push");
+    expect(push.channel).toBe(WS_CHANNELS.terminalEvent);
     expect((push.data as TerminalEvent).type).toBe("output");
   });
 
@@ -1566,9 +1569,7 @@ describe("WebSocket Server", () => {
     });
 
     expect(response.result).toBeUndefined();
-    expect(response.error?.message).toContain(
-      "Workspace file path must stay within the project root.",
-    );
+    expect(response.error?.message).toContain("Workspace file path must stay within the project root.");
     expect(fs.existsSync(path.join(workspace, "..", "escape.md"))).toBe(false);
   });
 
@@ -1619,6 +1620,7 @@ describe("WebSocket Server", () => {
     expect(pullResponse.result).toBeUndefined();
     expect(pullResponse.error?.message).toContain("No upstream configured");
     expect(pullCurrentBranch).toHaveBeenCalledWith("/repo/path");
+
   });
 
   it("supports git.status over websocket", async () => {
@@ -1638,14 +1640,7 @@ describe("WebSocket Server", () => {
 
     const status = vi.fn(() => Effect.succeed(statusResult));
     const runStackedAction = vi.fn(() => Effect.void as any);
-    const resolvePullRequest = vi.fn(() => Effect.void as any);
-    const preparePullRequestThread = vi.fn(() => Effect.void as any);
-    const gitManager: GitManagerShape = {
-      status,
-      resolvePullRequest,
-      preparePullRequestThread,
-      runStackedAction,
-    };
+    const gitManager: GitManagerShape = { status, runStackedAction };
 
     server = await createTestServer({ cwd: "/test", gitManager });
     const addr = server.address();
@@ -1663,63 +1658,6 @@ describe("WebSocket Server", () => {
     expect(status).toHaveBeenCalledWith({ cwd: "/test" });
   });
 
-  it("supports git pull request routing over websocket", async () => {
-    const resolvePullRequestResult = {
-      pullRequest: {
-        number: 42,
-        title: "PR thread flow",
-        url: "https://github.com/pingdotgg/codething-mvp/pull/42",
-        baseBranch: "main",
-        headBranch: "feature/pr-threads",
-        state: "open" as const,
-      },
-    };
-    const preparePullRequestThreadResult = {
-      ...resolvePullRequestResult,
-      branch: "feature/pr-threads",
-      worktreePath: "/tmp/pr-threads",
-    };
-
-    const gitManager: GitManagerShape = {
-      status: vi.fn(() => Effect.void as any),
-      resolvePullRequest: vi.fn(() => Effect.succeed(resolvePullRequestResult)),
-      preparePullRequestThread: vi.fn(() => Effect.succeed(preparePullRequestThreadResult)),
-      runStackedAction: vi.fn(() => Effect.void as any),
-    };
-
-    server = await createTestServer({ cwd: "/test", gitManager });
-    const addr = server.address();
-    const port = typeof addr === "object" && addr !== null ? addr.port : 0;
-
-    const ws = await connectWs(port);
-    connections.push(ws);
-    await waitForMessage(ws);
-
-    const resolveResponse = await sendRequest(ws, WS_METHODS.gitResolvePullRequest, {
-      cwd: "/test",
-      reference: "#42",
-    });
-    expect(resolveResponse.error).toBeUndefined();
-    expect(resolveResponse.result).toEqual(resolvePullRequestResult);
-
-    const prepareResponse = await sendRequest(ws, WS_METHODS.gitPreparePullRequestThread, {
-      cwd: "/test",
-      reference: "42",
-      mode: "worktree",
-    });
-    expect(prepareResponse.error).toBeUndefined();
-    expect(prepareResponse.result).toEqual(preparePullRequestThreadResult);
-    expect(gitManager.resolvePullRequest).toHaveBeenCalledWith({
-      cwd: "/test",
-      reference: "#42",
-    });
-    expect(gitManager.preparePullRequestThread).toHaveBeenCalledWith({
-      cwd: "/test",
-      reference: "42",
-      mode: "worktree",
-    });
-  });
-
   it("returns errors from git.runStackedAction", async () => {
     const runStackedAction = vi.fn(() =>
       Effect.fail(
@@ -1731,8 +1669,6 @@ describe("WebSocket Server", () => {
     );
     const gitManager: GitManagerShape = {
       status: vi.fn(() => Effect.void as any),
-      resolvePullRequest: vi.fn(() => Effect.void as any),
-      preparePullRequestThread: vi.fn(() => Effect.void as any),
       runStackedAction,
     };
 
