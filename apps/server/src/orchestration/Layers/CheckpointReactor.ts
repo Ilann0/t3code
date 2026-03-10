@@ -20,7 +20,6 @@ import { CheckpointReactor, type CheckpointReactorShape } from "../Services/Chec
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { CheckpointStoreError } from "../../checkpointing/Errors.ts";
 import { OrchestrationDispatchError } from "../Errors.ts";
-import { isGitRepository } from "../../git/isRepo.ts";
 
 type ReactorInput =
   | {
@@ -115,7 +114,9 @@ const make = Effect.gen(function* () {
 
   const resolveSessionRuntimeForThread = Effect.fnUntraced(function* (
     threadId: ThreadId,
-  ): Effect.fn.Return<Option.Option<{ readonly threadId: ThreadId; readonly cwd: string }>> {
+  ): Effect.fn.Return<
+    Option.Option<{ readonly threadId: ThreadId; readonly cwd: string }>
+  > {
     const readModel = yield* orchestrationEngine.getReadModel();
     const thread = readModel.threads.find((entry) => entry.id === threadId);
 
@@ -131,7 +132,9 @@ const make = Effect.gen(function* () {
     };
 
     if (thread) {
-      const projectedSession = sessions.find((session) => session.threadId === thread.id);
+      const projectedSession = sessions.find(
+        (session) => session.threadId === thread.id,
+      );
       const fromProjected = findSessionWithCwd(projectedSession);
       if (Option.isSome(fromProjected)) {
         return fromProjected;
@@ -140,8 +143,6 @@ const make = Effect.gen(function* () {
 
     return Option.none();
   });
-
-  const isGitWorkspace = (cwd: string) => isGitRepository(cwd);
 
   const captureCheckpointFromTurnCompletion = Effect.fnUntraced(function* (
     event: Extract<ProviderRuntimeEvent, { type: "turn.completed" }>,
@@ -180,14 +181,6 @@ const make = Effect.gen(function* () {
       yield* Effect.logWarning("checkpoint capture skipped: no active provider session cwd", {
         threadId: thread.id,
         turnId,
-      });
-      return;
-    }
-    if (!isGitWorkspace(checkpointCwd)) {
-      yield* Effect.logDebug("checkpoint capture skipped for non-git workspace", {
-        threadId: thread.id,
-        turnId,
-        cwd: checkpointCwd,
       });
       return;
     }
@@ -302,7 +295,9 @@ const make = Effect.gen(function* () {
     }
 
     const readModel = yield* orchestrationEngine.getReadModel();
-    const thread = readModel.threads.find((entry) => entry.id === event.threadId);
+    const thread = readModel.threads.find(
+      (entry) => entry.id === event.threadId,
+    );
     if (!thread) {
       return;
     }
@@ -322,9 +317,6 @@ const make = Effect.gen(function* () {
         threadId: thread.id,
         turnId,
       });
-      return;
-    }
-    if (!isGitWorkspace(checkpointCwd)) {
       return;
     }
 
@@ -386,9 +378,6 @@ const make = Effect.gen(function* () {
       });
       return;
     }
-    if (!isGitWorkspace(checkpointCwd)) {
-      return;
-    }
 
     const currentTurnCount = thread.checkpoints.reduce(
       (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
@@ -432,15 +421,6 @@ const make = Effect.gen(function* () {
         threadId: event.payload.threadId,
         turnCount: event.payload.turnCount,
         detail: "No active provider session with workspace cwd is bound to this thread.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
-    }
-    if (!isGitWorkspace(sessionRuntime.value.cwd)) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "Checkpoints are unavailable because this project is not a git repository.",
         createdAt: now,
       }).pipe(Effect.catch(() => Effect.void));
       return;
